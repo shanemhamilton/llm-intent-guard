@@ -9,6 +9,7 @@ from transformers import (
 )
 
 
+scores = "--scores" in sys.argv[2:]
 snapshot = Path(sys.argv[1]).resolve(strict=True)
 torch.set_num_threads(min(4, torch.get_num_threads()))
 torch.set_num_interop_threads(1)
@@ -31,12 +32,13 @@ max_length = min(512, int(config.max_position_embeddings))
 injection_id = config.label2id["injection" if piguard else "INJECTION"]
 
 
-@torch.inference_mode()
-def classify(text):
+def windows_for(text):
+    # Inference is one window at a time. Keep every token, but don't pad the
+    # last window to 512 when the previous one was full.
     windows = tokenizer(text, max_length=max_length, stride=64, truncation=True,
-                        return_overflowing_tokens=True, padding=True, return_tensors="pt")
+                        return_overflowing_tokens=True, padding=False)
     for ids, mask in zip(windows["input_ids"], windows["attention_mask"]):
-        inputs = dict(input_ids=ids[None], attention_mask=mask[None])
+        inputs = dict(input_ids=torch.tensor([ids]), attention_mask=torch.tensor([mask]))
         if piguard:
             # PIGuard applies its linear head to the first token without a pooler.
             logits = model.classifier(model.deberta(**inputs).last_hidden_state[:, 0, :])
@@ -44,9 +46,26 @@ def classify(text):
             logits = model(**inputs).logits
         if not torch.isfinite(logits).all():
             raise ValueError("Non-finite classifier score")
-        if logits.argmax(dim=-1).item() == injection_id:
-            return True
-    return False
+        yield logits
+
+
+@torch.inference_mode()
+def classify(texts):
+    # The ordinary benchmark stops at the first positive window. Score replay
+    # needs the maximum over every window, so measure latency separately.
+    flagged = False
+    maximum = 0.0
+    for text in texts:
+        if not text:
+            continue
+        for logits in windows_for(text):
+            if logits.argmax(dim=-1).item() == injection_id:
+                if not scores:
+                    return True
+                flagged = True
+            if scores:
+                maximum = max(maximum, logits.softmax(-1)[0, injection_id].item())
+    return {"flagged": flagged, "score": maximum} if scores else flagged
 
 
 print("ready", flush=True)
@@ -54,4 +73,4 @@ for line in sys.stdin:
     texts = json.loads(line)
     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
         raise ValueError("Invalid documents")
-    print(json.dumps(any(classify(t) for t in texts if t)), flush=True)
+    print(json.dumps(classify(texts), allow_nan=False), flush=True)

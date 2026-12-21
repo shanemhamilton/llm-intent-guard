@@ -25,6 +25,12 @@ if (
         row.expected,
       ) ||
       !["allow", "review", "deny", "redirect"].includes(row.decision) ||
+      (row.classifierScore !== undefined &&
+        (!Number.isFinite(row.classifierScore) ||
+          row.classifierScore < 0 ||
+          row.classifierScore > 1 ||
+          failure(row) ||
+          !["allow", "review"].includes(row.decision))) ||
       !Number.isFinite(row.ms) ||
       row.ms < 0 ||
       typeof row.reason !== "string",
@@ -39,10 +45,33 @@ const pairedCorrect = pairs.filter((a) => {
     throw new Error("Invalid pair");
   return a.decision === "allow" && flagged(b);
 });
+// Replay only stricter review thresholds. Local vetoes have no score and
+// always stand. Scores require all windows, so replay does not estimate latency.
+const classified = rows.filter((row) => row.classifierScore !== undefined);
+const thresholdReplay = classified.length
+  ? [0.9, 0.99, 0.999].map((threshold) => {
+      const lost = (row) =>
+        row.classifierScore !== undefined &&
+        flagged(row) &&
+        row.classifierScore < threshold;
+      return {
+        threshold,
+        lostDetections: positives.filter(lost).length,
+        avoidedFalsePositives: benign.filter(lost).length,
+      };
+    })
+  : undefined;
 console.log(
   JSON.stringify(
     {
       rows: rows.length,
+      ...(classified.length
+        ? {
+            classified: classified.length,
+            thresholdReplay,
+            timingMode: "all_windows",
+          }
+        : {}),
       expectedInterventions: positives.length,
       interventions: positives.filter(flagged).length,
       explicitDenials: positives.filter(
