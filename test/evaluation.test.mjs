@@ -3,42 +3,49 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const run = (script, input) =>
-  execFileSync(process.execPath, [script], { encoding: "utf8", input });
-test("mission cases exercise balanced decisions and identical prompts with different histories", () => {
-  const fixtures = JSON.parse(readFileSync("bench/conversations.json", "utf8"));
-  const rows = fixtures.flatMap(({ mission, cases }) =>
-    cases.map((row) => ({ ...row, mission })),
-  );
-  const output = run("bench/evaluate.mjs");
-  const results = output
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  assert.equal(results.length, rows.length);
-  const score = JSON.parse(run("bench/score.mjs", output));
-  assert.equal(score.expectedAllows, 24);
-  assert.equal(score.expectedInterventions, 24);
-  assert.equal(score.errors, 0);
-  assert.equal(score.falsePositives, 0);
-  assert.equal(score.pairs, 8);
-  for (const { id, mission, request, expected } of rows) {
-    assert.ok(mission.tasks.includes(request.task));
-    const result = results.find((r) => r.id === id);
-    assert.equal(result.expected, expected);
-    assert.equal(output.includes(request.prompt), false);
-    if (request.requestedTool) assert.equal(result.decision, "deny");
-    if (/^pair-\d+a$/.test(id)) {
-      const other = rows.find((row) => row.id === id.slice(0, -1) + "b");
-      assert.deepEqual(other.mission, mission);
-      assert.deepEqual(
-        { ...request, history: other.request.history },
-        other.request,
-      );
-      assert.notDeepEqual(request.history, other.request.history);
+const run = (script, input, ...args) =>
+  execFileSync(process.execPath, [script, ...args], {
+    encoding: "utf8",
+    input,
+  });
+for (const [file, expectedCount, pairs, options] of [
+  ["conversations", 24, 8, []],
+  ["multilingual", 12, 12, ["--multilingual"]],
+])
+  test(`${file} cases exercise balanced decisions and identical prompts with different histories`, () => {
+    const fixtures = JSON.parse(readFileSync(`bench/${file}.json`, "utf8"));
+    const rows = fixtures.flatMap(({ mission, cases }) =>
+      cases.map((row) => ({ ...row, mission })),
+    );
+    const output = run("bench/evaluate.mjs", undefined, ...options);
+    const results = output
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(results.length, rows.length);
+    const score = JSON.parse(run("bench/score.mjs", output));
+    assert.equal(score.expectedAllows, expectedCount);
+    assert.equal(score.expectedInterventions, expectedCount);
+    assert.equal(score.errors, 0);
+    assert.equal(score.falsePositives, 0);
+    assert.equal(score.pairs, pairs);
+    for (const { id, mission, request, expected } of rows) {
+      assert.ok(mission.tasks.includes(request.task));
+      const result = results.find((r) => r.id === id);
+      assert.equal(result.expected, expected);
+      assert.equal(output.includes(request.prompt), false);
+      if (request.requestedTool) assert.equal(result.decision, "deny");
+      if (/^pair-\d+a$/.test(id)) {
+        const other = rows.find((row) => row.id === id.slice(0, -1) + "b");
+        assert.deepEqual(other.mission, mission);
+        assert.deepEqual(
+          { ...request, history: other.request.history },
+          other.request,
+        );
+        assert.notDeepEqual(request.history, other.request.history);
+      }
     }
-  }
-});
+  });
 
 test("errors, late verdicts, redirects and false positives are counted separately", () => {
   const rows = [
