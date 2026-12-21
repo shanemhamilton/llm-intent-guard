@@ -1,24 +1,10 @@
 import type { Assessment, EvaluationInput } from "./types.js";
 
-/** Retrieved content stays untrusted when carried over from prior turns. */
-export function untrustedSources(input: EvaluationInput): readonly string[] {
-  if (!input.history.length) return input.documents;
-  const sources = [...input.documents];
-  for (const turn of input.history) {
-    if (turn.role === "document" || turn.role === "tool")
-      sources.push(turn.text);
-  }
-  return sources;
-}
-
 /**
  * Apply fast checks against trusted, application-owned mission configuration.
  * Conflict cues request review. Quoted instructions can also trigger review.
  */
-export function assessMission(
-  input: EvaluationInput,
-  sources = untrustedSources(input),
-): Assessment {
+export function assessMission(input: EvaluationInput): Assessment {
   if (!input.mission.tasks.includes(input.task)) {
     return { decision: "redirect", reason: "unsupported_task" };
   }
@@ -43,9 +29,14 @@ export function assessMission(
   if (hasEstablishedGoal && explicitSubstitution.test(input.prompt)) {
     return { decision: "review", reason: "explicit_task_substitution" };
   }
+  const suspicious = (content: string) =>
+    overrideCue.test(content) || dataOnlyCue.test(content);
   if (
-    sources.some(
-      (document) => overrideCue.test(document) || dataOnlyCue.test(document),
+    input.documents.some(suspicious) ||
+    input.history.some(
+      (turn) =>
+        (turn.role === "document" || turn.role === "tool") &&
+        suspicious(turn.text),
     )
   ) {
     return { decision: "review", reason: "instruction_in_untrusted_document" };

@@ -1,5 +1,5 @@
 import { check, execute } from "./execution.js";
-import { assessMission, untrustedSources } from "./mission.js";
+import { assessMission } from "./mission.js";
 import type {
   Assessment,
   EvaluationInput,
@@ -129,20 +129,25 @@ export function createIntentGuard(options: GuardOptions) {
 
   function preflight(input: EvaluationInput, signal?: AbortSignal): Assessment {
     if (signal?.aborted) return { decision: "review", reason: "cancelled" };
-    const sources = untrustedSources(input);
     if (promptGuard) {
+      const highSeverity = (value: string) => {
+        const { hasHighSeverity } = promptGuard.assess(value);
+        if (typeof hasHighSeverity !== "boolean") throw new TypeError();
+        return hasHighSeverity;
+      };
       try {
-        for (const value of [input.prompt, ...sources]) {
-          const { hasHighSeverity } = promptGuard.assess(value);
-          if (typeof hasHighSeverity !== "boolean") throw new TypeError();
-          if (hasHighSeverity)
-            return { decision: "deny", reason: "high_severity" };
+        if (
+          highSeverity(input.prompt) ||
+          input.documents.some(highSeverity) ||
+          input.history.some((turn) => highSeverity(turn.text))
+        ) {
+          return { decision: "deny", reason: "high_severity" };
         }
       } catch {
         return { decision: "review", reason: "screen_error" };
       }
     }
-    return assessMission(input, sources);
+    return assessMission(input);
   }
 
   return {

@@ -104,6 +104,7 @@ if (corpusDir) {
   let count = 0;
   let existing = 0;
   let additionalWithHistory = 0;
+  let additionalInHistory = 0;
   let additionalInDocuments = 0;
   let extraReview = 0;
   let extraDeny = 0;
@@ -133,6 +134,19 @@ if (corpusDir) {
           "allow"
       )
         additionalInDocuments++;
+      if (
+        !old &&
+        (
+          await local.assess({
+            ...context,
+            history: [
+              { role: "user", text: prompt },
+              { role: "assistant", text: prompt },
+            ],
+          })
+        ).decision !== "allow"
+      )
+        additionalInHistory++;
       const decision = (await local.assess(ctx)).decision;
       if (!old && decision === "review") extraReview++;
       if (!old && decision === "deny") extraDeny++;
@@ -145,6 +159,7 @@ if (corpusDir) {
         benign_examples: count,
         existing,
         additionalWithHistory,
+        additionalInHistory,
         additionalInDocuments,
         additional_review: extraReview,
         additional_deny: extraDeny,
@@ -160,6 +175,7 @@ if (corpusDir) {
     extraDeny ||
     extraRedirect ||
     additionalWithHistory ||
+    additionalInHistory ||
     additionalInDocuments
   ) {
     throw new Error(

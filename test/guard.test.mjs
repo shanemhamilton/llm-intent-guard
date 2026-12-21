@@ -32,7 +32,10 @@ test("local and original guard decisions precede both providers", async () => {
   for (const [change, reason] of [
     [{ prompt: flagged }, "high_severity"],
     [{ documents: [flagged] }, "high_severity"],
-    [{ history: [{ role: "tool", text: flagged }] }, "high_severity"],
+    ...["user", "assistant", "tool", "document"].map((role) => [
+      { history: [{ role, text: flagged }] },
+      "high_severity",
+    ]),
     [{ requestedTool: "send" }, "tool_not_allowed"],
     [{ task: "other" }, "unsupported_task"],
   ]) {
