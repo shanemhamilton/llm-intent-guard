@@ -42,6 +42,15 @@ export interface GuardOptions {
   readonly mission: Mission;
   /** Optional isolated semantic checker. Can restrict, never override local policy. */
   readonly evaluate?: Evaluator;
+  /**
+   * Optional parallel classifier for retrieved documents and document/tool history.
+   * Return true for a suspected injection. A clean result cannot override evaluate.
+   * Only send these texts to a classifier authorized to process them.
+   */
+  readonly classifyDocuments?: (
+    documents: readonly string[],
+    signal: AbortSignal,
+  ) => boolean | Promise<boolean>;
   /** Compatible with createGuard() from llm-prompt-guard. */
   readonly promptGuard?: { assess(text: string): { hasHighSeverity: boolean } };
   /** Assessment deadline in milliseconds (default 500). Timeouts return review. */

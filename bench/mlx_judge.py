@@ -28,15 +28,12 @@ structured = [
      dict(decision=decision, reason=reason))
     for decision, reason in choices
 ]
-binary = [(encode(word), word) for word in ("Yes", "No")]
-if "--binary" in sys.argv and any(len(ids) != 1 for ids, _ in binary):
-    raise ValueError("Expected single-token document decisions")
 
 
 def choose(prompt, candidates):
     # Greedy constrained decoding. Prefill forced JSON punctuation and field
     # names in one pass. Only score positions where legal completions differ.
-    cache = None if candidates is binary else make_prompt_cache(model)
+    cache = make_prompt_cache(model)
     pending = list(prompt)
     i = 0
     while len(candidates) > 1:
@@ -70,8 +67,7 @@ def assess(request):
             return json.loads(output)
         except ValueError:
             return None
-    is_document = "--binary" in sys.argv and json.loads(request["data"])["documents"]
-    return choose(prompt, binary if is_document else structured)
+    return choose(prompt, structured)
 
 
 print("ready", flush=True)

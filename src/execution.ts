@@ -3,10 +3,57 @@ import type {
   EvaluationInput,
   Evaluator,
   Generate,
+  GuardOptions,
   GuardRun,
 } from "./types.js";
 
 const review = (reason: string): Assessment => ({ decision: "review", reason });
+
+/** Require both checks to allow. A veto cancels the other check immediately. */
+export function withDocumentCheck(
+  classify: NonNullable<GuardOptions["classifyDocuments"]>,
+  evaluate?: Evaluator,
+): Evaluator {
+  const clean: Assessment = Object.freeze({
+    decision: "allow",
+    reason: "mission_checks_passed",
+  });
+  async function scan(texts: readonly string[], signal: AbortSignal) {
+    const flagged = await classify(texts, signal);
+    if (typeof flagged !== "boolean")
+      throw new TypeError("Invalid document classification");
+    return flagged ? review("untrusted_instruction") : clean;
+  }
+  return async (input, signal) => {
+    const texts = [...input.documents];
+    for (const turn of input.history) {
+      if (turn.role === "tool" || turn.role === "document")
+        texts.push(turn.text);
+    }
+    if (!texts.length) return evaluate ? evaluate(input, signal) : clean;
+    if (!evaluate) return scan(Object.freeze(texts), signal);
+
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const mission = Promise.resolve(evaluate(input, controller.signal));
+      const documents = scan(Object.freeze(texts), controller.signal);
+      const first = await Promise.race([mission, documents]);
+      if (first.decision !== "allow") {
+        cancel();
+        return first;
+      }
+      const [result, classification] = await Promise.all([mission, documents]);
+      return classification.decision === "allow" ? result : classification;
+    } catch (error) {
+      cancel();
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  };
+}
 
 /** A provider may ignore its signal or settle after the timer should have fired. */
 export function check(

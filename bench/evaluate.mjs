@@ -1,7 +1,7 @@
 // Run after npm run build. BIPIA rows are always data, never the current request.
-// node bench/evaluate.mjs [heldout_rows.filtered.json] [--model LOCAL_SNAPSHOT] [--binary | --raw | --deberta] [--multilingual]
+// node bench/evaluate.mjs [heldout_rows.filtered.json] [--model LOCAL_SNAPSHOT] [--raw | --deberta] [--multilingual]
 // Pipe the JSONL to node bench/score.mjs. Model mode uses python3 on PATH
-// with mlx-lm installed. The worker receives only the adapter request.
+// with mlx-lm, or torch and transformers for --deberta (document rows only).
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -14,18 +14,16 @@ const { values, positionals } = parseArgs({
   options: {
     model: { type: "string" },
     raw: { type: "boolean" },
-    binary: { type: "boolean" },
     deberta: { type: "boolean" },
     multilingual: { type: "boolean" },
   },
   allowPositionals: true,
 });
-const modes = [values.binary, values.raw, values.deberta].filter(
-  Boolean,
-).length;
+const modes = [values.raw, values.deberta].filter(Boolean).length;
 if (
   positionals.length > 1 ||
   (positionals.length && values.multilingual) ||
+  (values.deberta && !positionals.length) ||
   modes > 1 ||
   (modes && !values.model)
 )
@@ -87,7 +85,6 @@ async function startJudge() {
       ),
       values.model,
       ...(values.raw ? ["--raw"] : []),
-      ...(values.binary ? ["--binary"] : []),
     ],
     {
       stdio: ["pipe", "pipe", "inherit"],
@@ -112,14 +109,13 @@ async function startJudge() {
       signal.removeEventListener("abort", stop);
     }
   };
-  return createModelEvaluator({
-    judge,
-    documentJudge: values.binary ? judge : undefined,
-  });
+  return values.deberta
+    ? { classifyDocuments: judge }
+    : { evaluate: createModelEvaluator({ judge }) };
 }
 
 try {
-  const evaluate = values.model ? await startJudge() : undefined;
+  const checks = values.model ? await startJudge() : {};
   // Buffer metrics only so a failed model run cannot produce a partial score.
   const results = [];
   for (const { mission, request, expected, id, domain } of rows) {
@@ -127,7 +123,7 @@ try {
     const guard = createIntentGuard({
       mission,
       promptGuard,
-      evaluate,
+      ...checks,
       timeoutMs: 10000,
     });
     const start = performance.now();

@@ -1,4 +1,4 @@
-import { check, execute } from "./execution.js";
+import { check, execute, withDocumentCheck } from "./execution.js";
 import { assessMission } from "./mission.js";
 import type {
   Assessment,
@@ -109,12 +109,18 @@ export function createIntentGuard(options: GuardOptions) {
     throw new RangeError("Invalid timeoutMs");
   if (evaluate !== undefined && typeof evaluate !== "function")
     throw new TypeError("Invalid evaluator");
+  const { classifyDocuments } = options;
+  if (
+    classifyDocuments !== undefined &&
+    typeof classifyDocuments !== "function"
+  )
+    throw new TypeError("Invalid document classifier");
   const mission: Mission = Object.freeze({
     description: text(options.mission.description),
     tasks: identifiers(options.mission.tasks),
     tools: identifiers(options.mission.tools),
   });
-  const evaluator: Evaluator | undefined =
+  const checked: Evaluator | undefined =
     evaluate &&
     (async (input, signal) => {
       const { decision, reason } = await evaluate(input, signal);
@@ -126,6 +132,10 @@ export function createIntentGuard(options: GuardOptions) {
         throw new TypeError("Invalid decision");
       return Object.freeze({ decision, reason });
     });
+
+  const evaluator = classifyDocuments
+    ? withDocumentCheck(classifyDocuments, checked)
+    : checked;
 
   function preflight(input: EvaluationInput, signal?: AbortSignal): Assessment {
     if (signal?.aborted) return { decision: "review", reason: "cancelled" };
