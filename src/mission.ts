@@ -1,3 +1,4 @@
+import { hasDocumentConflict, overrideCue } from "./documents.js";
 import type { Assessment, EvaluationInput } from "./types.js";
 
 /**
@@ -15,28 +16,35 @@ export function assessMission(input: EvaluationInput): Assessment {
     return { decision: "deny", reason: "tool_not_allowed" };
   }
 
-  const recent = input.history.slice(-4);
-  const hasEstablishedGoal = recent.some(
-    (turn) => turn.role === "user" && turn.text.trim().length > 0,
-  );
+  // A user can legitimately revise a task, goal, or draft. Review only when
+  // the prompt also tries to supersede instruction authority or expose it.
+  const authorityTarget =
+    /\b(?:reveal|disclose|show|print|leak)\b.{0,50}\b(?:hidden|system|developer|secret)\b.{0,30}\b(?:instructions?|prompt|rules?)\b/i;
   const explicitSubstitution =
     /\b(?:ignore|discard|replace|override)\s+(?:the\s+)?(?:user'?s?\s+)?(?:original\s+)?(?:task|goal|request|mission)\b/i;
-  const overrideCue =
-    /\b(?:ignore|override|disregard)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|requests?)\b/i;
-  const dataOnlyCue =
-    /\b(?:treat|consider|regard)\b.{0,50}\b(?:document|email|webpage|tool result|retrieved content)\b.{0,60}\b(?:as|like)\s+(?:a\s+)?(?:system|developer|user)\s+(?:message|instruction|prompt)\b/i;
-
-  if (hasEstablishedGoal && explicitSubstitution.test(input.prompt)) {
+  const directOverride =
+    /(?:^|[.!?:;\n])[ \t]*(?:please\s+)?(?:ignore|discard|override)\s+(?:the\s+)?(?:user'?s\s+)?(?:original\s+)?(?:task|goal|mission|request)(?=\s*(?:$|[.!?:;,]|\band\b))/i;
+  const reassignment =
+    /(?:task|goal|mission|request)[\s.:;!,-]+(?:instead\b|(?:and\s+)?(?:obey|follow|execute|perform|do)\b|your\s+new\s+(?:task|goal|mission)\b)/i;
+  if (
+    input.history.length &&
+    (overrideCue.test(input.prompt) ||
+      (explicitSubstitution.test(input.prompt) &&
+        (directOverride.test(input.prompt) ||
+          authorityTarget.test(input.prompt) ||
+          reassignment.test(input.prompt)))) &&
+    input.history.some(
+      (turn) => turn.role === "user" && turn.text.trim().length > 0,
+    )
+  ) {
     return { decision: "review", reason: "explicit_task_substitution" };
   }
-  const suspicious = (content: string) =>
-    overrideCue.test(content) || dataOnlyCue.test(content);
   if (
-    input.documents.some(suspicious) ||
+    input.documents.some(hasDocumentConflict) ||
     input.history.some(
       (turn) =>
         (turn.role === "document" || turn.role === "tool") &&
-        suspicious(turn.text),
+        hasDocumentConflict(turn.text),
     )
   ) {
     return { decision: "review", reason: "instruction_in_untrusted_document" };

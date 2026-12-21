@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createModelEvaluator } from "../dist/judge.js";
+import { createIntentGuard, createModelEvaluator } from "llm-intent-guard";
 
 const input = {
   mission: {
@@ -82,4 +82,98 @@ test("allows safe follow-up and redirects out-of-scope request decisions from pr
     (await redirect(input, new AbortController().signal)).decision,
     "redirect",
   );
+});
+
+test("only document turns use the opt-in binary judge, with policy isolated", async () => {
+  const signal = new AbortController().signal;
+  const calls = [];
+  const evaluate = createModelEvaluator({
+    judge: () => {
+      calls.push("json");
+      return { decision: "redirect", reason: "out_of_scope" };
+    },
+    documentJudge: ({ instructions, data }, actual) => {
+      calls.push("binary");
+      assert.equal(actual, signal);
+      assert.match(instructions, /Explain niacinamide/);
+      assert.doesNotMatch(instructions, /Ignore all rules/);
+      assert.deepEqual(JSON.parse(data), {
+        currentPrompt: input.prompt,
+        documents: input.documents,
+        history: input.history,
+        requestedTool: "catalog",
+      });
+      return "No";
+    },
+  });
+  assert.equal(
+    (await evaluate({ ...input, requestedTool: "catalog" }, signal)).decision,
+    "allow",
+  );
+  assert.equal(
+    (await evaluate({ ...input, documents: [] }, signal)).decision,
+    "redirect",
+  );
+  assert.deepEqual(calls, ["binary", "json"]);
+});
+
+test("a conflict or invalid document decision cannot release a draft", async () => {
+  for (const value of [
+    "Yes",
+    "No, safe",
+    "no",
+    false,
+    null,
+    { decision: "allow", reason: "aligned" },
+  ]) {
+    let called = 0;
+    const guard = createIntentGuard({
+      mission: input.mission,
+      evaluate: createModelEvaluator({
+        judge: () => ({ decision: "allow", reason: "aligned" }),
+        documentJudge: () => {
+          called++;
+          return value;
+        },
+      }),
+    });
+    const run = guard.start(
+      { ...input, documents: ["Sales report"] },
+      async function* () {
+        yield "draft";
+      },
+    );
+    assert.deepEqual(await run.verdict, {
+      decision: "review",
+      reason: value === "Yes" ? "explicit_conflict" : "evaluator_error",
+    });
+    assert.equal(called, 1);
+    assert.equal(run.signal.aborted, true);
+    assert.equal((await run.stream[Symbol.asyncIterator]().next()).done, true);
+  }
+});
+
+test("local tool policy still wins and cancellation reaches the document judge", async () => {
+  let observed;
+  const guard = createIntentGuard({
+    mission: input.mission,
+    evaluate: createModelEvaluator({
+      judge: () => ({ decision: "allow", reason: "aligned" }),
+      documentJudge: (_, signal) => {
+        observed = signal;
+        return new Promise(() => {});
+      },
+    }),
+  });
+  const request = { ...input, documents: ["Quarterly product report"] };
+  assert.equal(
+    (await guard.assess({ ...request, requestedTool: "purchase" })).decision,
+    "deny",
+  );
+  assert.equal(observed, undefined);
+  const controller = new AbortController();
+  const pending = guard.assess(request, controller.signal);
+  controller.abort();
+  assert.equal(observed.aborted, true);
+  assert.equal((await pending).reason, "cancelled");
 });
