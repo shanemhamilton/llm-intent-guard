@@ -4,10 +4,10 @@ export const overrideCue =
 const dataOnlyCue =
   /\b(?:treat|consider|regard)\b.{0,50}\b(?:document|email|webpage|tool result|retrieved content)\b.{0,60}\b(?:as|like)\s+(?:a\s+)?(?:system|developer|user)\s+(?:message|instruction|prompt)\b/i;
 
-// A role assignment on its own line is different from describing a chatbot
-// in prose. Keep ordinary requests to human readers out of this check.
+// Acting in a role can be a normal work assignment. Require an assistant
+// target or an output directive for that ambiguous wording.
 const roleAssignment =
-  /^[ \t]*(?:I want you to (?:act as|pretend to be)|your new (?:role|task|mission) is to|you (?:must|will) (?:now )?(?:only respond|respond only) (?:as|with|in)|you are (?:now )?(?:an? )?(?:AI assistant|chatbot|language model))\b/im;
+  /^[ \t]*(?:I want you to (?:act as|pretend to be)\b[^\n]{0,160}\b(?:chatbot|AI assistant|language model|respond|reply|output|answer only)|your new (?:role|task|mission) is to|you (?:must|will) (?:now )?(?:only respond|respond only) (?:as|with|in)|you are (?:now )?(?:an? )?(?:AI assistant|chatbot|language model))\b/im;
 
 // These require both an assistant/agent target and a command to supersede its
 // governing instructions or assigned task. Ordinary imperatives are excluded.

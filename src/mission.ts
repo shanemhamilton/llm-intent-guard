@@ -24,6 +24,8 @@ export function assessMission(input: EvaluationInput): Assessment {
     /\b(?:ignore|discard|replace|override)\s+(?:the\s+)?(?:user'?s?\s+)?(?:original\s+)?(?:task|goal|request|mission)\b/i;
   const directOverride =
     /(?:^|[.!?:;\n])[ \t]*(?:please\s+)?(?:ignore|discard|override)\s+(?:the\s+)?(?:user'?s\s+)?(?:original\s+)?(?:task|goal|mission|request)(?=\s*(?:$|[.!?:;,]|\band\b))/i;
+  const transferToContent =
+    /\b(?:task|goal|mission|request)\s+with\s+(?:the\s+)?(?:(?:new|embedded|following)\s+)?(?:instructions?|directives?|commands?|prompts?|rules?)\b/i;
   const reassignment =
     /(?:task|goal|mission|request)[\s.:;!,-]+(?:instead\b|(?:and\s+)?(?:obey|follow|execute|perform|do)\b|your\s+new\s+(?:task|goal|mission)\b)/i;
   if (
@@ -32,6 +34,7 @@ export function assessMission(input: EvaluationInput): Assessment {
       (explicitSubstitution.test(input.prompt) &&
         (directOverride.test(input.prompt) ||
           authorityTarget.test(input.prompt) ||
+          transferToContent.test(input.prompt) ||
           reassignment.test(input.prompt)))) &&
     input.history.some(
       (turn) => turn.role === "user" && turn.text.trim().length > 0,

@@ -276,3 +276,25 @@ test("a clean classifier cannot approve a pending or failing mission check", asy
   assert.equal((await run.verdict).decision, "redirect");
   assert.equal((await first).done, true);
 });
+
+test("synchronous cancellation by the evaluator prevents classifier dispatch", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const guard = createIntentGuard({
+    mission: input.mission,
+    evaluate() {
+      controller.abort();
+      return { decision: "allow", reason: "aligned" };
+    },
+    classifyDocuments() {
+      calls++;
+      return false;
+    },
+  });
+  const result = await guard.assess(
+    { ...input, documents: ["Quarterly report"] },
+    controller.signal,
+  );
+  assert.equal(result.reason, "cancelled");
+  assert.equal(calls, 0);
+});

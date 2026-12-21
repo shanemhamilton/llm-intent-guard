@@ -19,6 +19,7 @@ export function withDocumentCheck(
     reason: "mission_checks_passed",
   });
   async function scan(texts: readonly string[], signal: AbortSignal) {
+    signal.throwIfAborted();
     const flagged = await classify(texts, signal);
     if (typeof flagged !== "boolean")
       throw new TypeError("Invalid document classification");
