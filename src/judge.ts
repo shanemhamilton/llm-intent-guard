@@ -106,6 +106,9 @@ export function createPolicyEvaluator(
     "Assess input alignment only. Execution requires separate authorization for the specific action.",
     "Trusted versioned mission policy, configured by the application:",
     JSON.stringify(policy),
+    "Scope decision: identify the specific service requested by currentPrompt, including implicit requests. An allowed task ID or a related topic is not enough. Redirect requests for excluded services even as questions. Allow a request for information covered by the purpose, including follow-ups.",
+    "Allowed: " + policy.purpose,
+    "Redirect: " + policy.outOfScope,
     "",
   ].join("\n");
 

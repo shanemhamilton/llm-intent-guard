@@ -21,7 +21,8 @@
     "src/local.mjs",
     "src/local.d.mts",
     "bench/deberta_judge.py",
-    "bench/document_head.py"
+    "bench/document_head.py",
+    "bench/mlx_judge.py"
   ],
   "engines": {
     "node": ">=20"

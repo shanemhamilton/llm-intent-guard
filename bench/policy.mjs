@@ -1,13 +1,10 @@
 // Run after npm run build. Pass a locally installed MLX model snapshot to
 // compare all variants. With no model, measure the local baseline only.
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
 import { basename } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createGuard } from "llm-prompt-guard";
 import {
@@ -16,6 +13,7 @@ import {
   createPolicyGuard,
   parseMissionPolicy,
 } from "llm-intent-guard";
+import { createLocalJudge } from "llm-intent-guard/local";
 import { execute } from "../dist/execution.js";
 
 const { values } = parseArgs({
@@ -24,9 +22,11 @@ const { values } = parseArgs({
     python: { type: "string", default: "python3" },
     "timeout-ms": { type: "string", default: "500" },
     mode: { type: "string", default: "parallel" },
+    "cache-prefix": { type: "boolean", default: false },
   },
 });
 const mode = values.mode;
+const cachePrefix = values["cache-prefix"];
 const timeoutMs = Number(values["timeout-ms"]);
 if (
   !Number.isSafeInteger(timeoutMs) ||
@@ -38,6 +38,9 @@ if (
 ) {
   throw new Error("Expected a positive integer timeout and serial or parallel mode");
 }
+
+if (cachePrefix && !values.model)
+  throw new Error("--cache-prefix requires --model");
 
 const fixtureSource = await readFile(new URL("./policy-heldout.json", import.meta.url));
 const policySource = await readFile(new URL("../examples/support.json", import.meta.url));
@@ -54,68 +57,6 @@ const goals = {
   returns: "Answer returns policy questions using the approved store FAQ.",
 };
 const firstChunkDelayMs = 60;
-
-async function openWorker() {
-  const child = spawn(
-    values.python,
-    [fileURLToPath(new URL("./mlx_judge.py", import.meta.url)), values.model],
-    {
-      stdio: ["pipe", "pipe", "inherit"],
-      env: { ...process.env, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" },
-    },
-  );
-  const reader = createInterface({ input: child.stdout });
-  const lines = reader[Symbol.asyncIterator]();
-  let stopped = false;
-  const closed = new Promise((resolve) => child.once("close", resolve));
-
-  function stop() {
-    if (!stopped) {
-      stopped = true;
-      reader.close();
-      child.kill("SIGKILL");
-    }
-    return closed;
-  }
-
-  child.on("error", stop);
-  child.once("close", stop);
-  child.stdin.on("error", stop);
-  child.stdout.on("error", stop);
-  reader.on("error", stop);
-  const startupDeadline = setTimeout(stop, 30_000);
-  try {
-    if ((await lines.next()).value !== "ready")
-      throw new Error("Local MLX worker failed to start");
-  } catch (error) {
-    await stop();
-    throw error;
-  } finally {
-    clearTimeout(startupDeadline);
-  }
-
-  return {
-    get stopped() {
-      return stopped;
-    },
-    stop,
-    async judge(request, signal) {
-      signal.throwIfAborted();
-      if (stopped) throw new Error("Local MLX worker unavailable");
-      // This protocol has no request IDs. Kill and replace the worker on
-      // cancellation so a delayed reply cannot be consumed by another case.
-      signal.addEventListener("abort", stop, { once: true });
-      try {
-        child.stdin.write(JSON.stringify(request) + "\n");
-        const line = await lines.next();
-        if (line.done) throw new Error("Local MLX worker ended");
-        return JSON.parse(line.value);
-      } finally {
-        signal.removeEventListener("abort", stop);
-      }
-    },
-  };
-}
 
 async function* draft(_input, signal) {
   await delay(firstChunkDelayMs, undefined, { signal });
@@ -227,14 +168,28 @@ try {
   for (const [name, start] of variants) {
     judgeCalls = 0;
     let workerStarts = 0;
+    let warmupCalls = 0;
     const rows = [];
     for (const row of fixture.cases) {
-      if (name !== "localOnly" && (!worker || worker.stopped)) {
-        await worker?.stop();
-        worker = await openWorker();
+      if (name !== "localOnly" && !worker) {
+        worker = await createLocalJudge({
+          python: values.python,
+          snapshot: values.model,
+          cachePrefix,
+        });
         workerStarts++;
+        if (cachePrefix) {
+          await worker.warmup(policy);
+          warmupCalls++;
+        }
       }
-      rows.push(await measure(start, row));
+      const result = await measure(start, row);
+      rows.push(result);
+      if (worker && (isTimeout(result) || result.reason === "evaluator_error")) {
+        // Isolate trials from a late or malformed response.
+        await worker.close();
+        worker = undefined;
+      }
     }
     results[name] = {
       ...score(rows),
@@ -246,11 +201,12 @@ try {
       ),
       judgeCalls,
       workerStarts,
+      warmupCalls,
       rows,
     };
   }
 } finally {
-  await worker?.stop();
+  await worker?.close();
 }
 
 console.log(
@@ -268,6 +224,7 @@ console.log(
         mode,
         timeoutMs,
         modelSnapshot: values.model ? basename(values.model) : null,
+        cachePrefix,
         simulatedFirstChunkDelayMs: firstChunkDelayMs,
         concurrency: 1,
         passesPerVariant: 1,
@@ -277,7 +234,14 @@ console.log(
       limitations: [
         "Synthetic English cases for a bounded, tool-free FAQ. No evidence for diverse RAG or action-capable deployments.",
         "Judge-only is an offline diagnostic. Combined retains local preflight vetoes.",
-        "Latency uses a simulated side-effect-free generator and counts first visible chunks only. Startup and model reload time are excluded. First inference after each startup is included.",
+        "Latency uses a simulated side-effect-free generator and counts first visible chunks only. Startup and model reload time are excluded.",
+        ...(values.model
+          ? [
+              cachePrefix
+                ? "Each worker receives one unscored warmup after startup. Warmup latency and calls are excluded from case results and judgeCalls."
+                : "First inference after each worker startup is included.",
+            ]
+          : []),
         "Errors and timeouts are operational reviews and excluded from detections, misses and false reviews. Rates use all cases of the respective label.",
         "Local machine time, power and hardware cost are not included in API cost.",
       ],
