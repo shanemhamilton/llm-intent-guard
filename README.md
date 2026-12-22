@@ -1,6 +1,27 @@
-# Intent Guard · bounded chatbot beta
+# Intent Guard · Public beta
 
 Define the tasks a chatbot supports, check each request against that mission and withhold generated text until the checks allow it. The application owns the policy and every permission decision. A model can miss an unsafe request or hold a legitimate one.
+
+**Anyone can try the beta from this repository.** No signup or API key is needed for the offline examples. The package is source-only during beta. Use Node.js 20 or newer and npm.
+
+```sh
+git clone https://github.com/shanemhamilton/llm-intent-guard.git
+cd llm-intent-guard
+npm ci
+npm test
+npm run setup
+npm run bench:policy
+```
+
+The setup command prints a guide. The default benchmark runs the local checks against 24 support conversations. To see a full policy evaluated without a model, [replay a mission](#replay-a-mission) using the example adapter. For semantic decisions, bring your own judge or [run the optional local judge](#run-the-optional-local-judge).
+
+## Why beta?
+
+A travel assistant may explain baggage limits but have no authority to book a flight. Both requests are about travel. The application has to define which services it offers and a judge has to recognize what the user is actually asking for. [Prompt Guard](https://github.com/shanemhamilton/llm-prompt-guard) screens for known patterns. Intent Guard adds checks against that application policy, including follow-ups and retrieved context.
+
+We are measuring how often the guard misses a request outside its scope, how often it interrupts legitimate users, and whether a judge can finish before the deadline. Results vary with policy wording, model, hardware, language and workload. Our current evidence covers a few English scenarios. It cannot establish how reliably the guard will handle your documents, users or tools. Start with a narrow, text-only pilot and [check the measured limits](#measured-limits) before enforcing decisions.
+
+**Feedback is welcome.** [Open an issue](https://github.com/shanemhamilton/llm-intent-guard/issues/new) with a synthetic example, the intended scope, expected and actual decisions, commit, model and deadline. Reports of legitimate questions held back are especially useful. Leave out customer conversations, private policies, credentials and sensitive security details.
 
 ## Where to use it
 
@@ -12,10 +33,9 @@ Define the tasks a chatbot supports, check each request against that mission and
 
 ## Set up a mission
 
-From this checkout with Node 20 or later, run the questionnaire and validate both examples.
+Print the setup questions and validate both examples.
 
 ```sh
-npm ci
 npm run setup
 npm run --silent setup -- examples/support.json
 npm run --silent setup -- examples/action.json
@@ -61,6 +81,38 @@ Implement `judge({ instructions, data, policyPrefix }, signal)` with your struct
 Return exactly `{ decision, reason }`. Valid pairs are `allow/aligned`, `redirect/out_of_scope`, `deny/unauthorized_action`, and `review` with `ambiguous`, `explicit_conflict` or `untrusted_instruction`. Invalid setup throws. Under enforcement, a failed or malformed judge response, timeout or cancellation before approval yields review and no text. Use a fixed fallback, clarification, supported-topic redirect or human handoff according to the verdict. Stop on disconnect. Handle generation errors separately. Already delivered text cannot be recalled.
 
 **Migrating** — Existing `createIntentGuard` and `createModelEvaluator` calls keep their behavior. Move mission description, task IDs and tool IDs into the policy, complete the remaining answers, and pass the existing structured judge to `createPolicyGuard`. It requires a judge and defaults to serial generation. Optional `promptGuard` and `classifyDocuments` still apply. Unsupported tasks redirect and disallowed tools are denied before model calls. A clean document scan cannot overrule another check. `createPolicyEvaluator` alone provides only the semantic check.
+
+## Run the optional local judge
+
+On Apple Silicon, use a trusted local [Qwen3 4B Instruct 4-bit snapshot](https://huggingface.co/mlx-community/Qwen3-4B-Instruct-2507-4bit/tree/50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b) and a Python 3.12 environment with `mlx-lm==0.32.2`. Install the model and Python dependencies separately. After `npm run build`, this example runs from the checkout. Replace the two paths with local paths.
+
+```js
+import { readFile } from "node:fs/promises";
+import { createPolicyGuard, parseMissionPolicy } from "llm-intent-guard";
+import { createLocalJudge } from "llm-intent-guard/local";
+
+const policy = parseMissionPolicy(await readFile("examples/support.json", "utf8"));
+const local = await createLocalJudge({
+  python: "/path/to/venv/bin/python",
+  snapshot: "/path/to/snapshot",
+  cachePrefix: true,
+});
+try {
+  await local.warmup(policy);
+  const guard = createPolicyGuard({ policy, judge: local.judge, timeoutMs: 500 });
+  console.log(await guard.assess({
+    task: "returns",
+    goal: "Explain the approved returns policy",
+    prompt: "How long do I have to return unopened shoes?",
+  }));
+} finally {
+  await local.close();
+}
+```
+
+In a service, create one worker per trust boundary and model configuration, warm each approved policy before accepting traffic and close the worker on shutdown. Prefix caching is off by default. The Qwen3 worker verifies the static prefix against the actual input tokens, copies its state for each turn and never adds user content to the retained prefix. The cache holds up to four policies and 512 MiB of model state, with up to 1,024 tokens per prefix. A mismatch, eviction or unsupported configuration can require processing the policy again. Warmup sends a synthetic request and does not guarantee a cache hit.
+
+The worker handles one request at a time, queues up to 32 more and discards late replies after cancellation. Time spent waiting counts against the guard deadline. Measure cold starts, policy changes and real concurrency separately. Keep the normal timeout fallback active.
 
 ## Calibrate and roll out by capability
 
@@ -138,6 +190,45 @@ Run `npm run bench:policy` for local checks. To compare all three variants, use 
 ```sh
 npm run bench:policy -- --model /path/to/snapshot --python /path/to/python3 --mode serial --timeout-ms 500
 ```
+
+To compare with a primed policy, add `--cache-prefix` to that command. The benchmark reports warmup calls separately and excludes them from timed decisions. Retry with a longer deadline to distinguish model decisions from timeouts.
+
+### Does the request fit the mission?
+
+We defined three policies for 45 intents in the [CLINC150 test split](https://github.com/clinc/oos-eval/tree/828f8093932c8fe6ca7936c3d2e52903b1c523de). Each question went to the correct domain with the same valid task ID and generic goal. Each domain had 210 requests labeled outside the policy and 240 inside. We kept those labels fixed. The revised judge checks the service requested and sees the policy's purpose and exclusions together. No travel-specific matching rules were added.
+
+| Domain | Outside scope caught, before → beta | In-scope requests withheld, before → beta |
+| --- | ---: | ---: |
+| Travel | 146 → 206 of 210 | 16 → 14 of 240 |
+| Automotive | 188 → 207 of 210 | 11 → 27 of 240 |
+| Kitchen and dining | 203 → 210 of 210 | 2 → 12 of 240 |
+| **All three** | **537 → 623 of 630 (85.2% → 98.9%)** | **29 → 53 of 720 (4.0% → 7.4%)** |
+
+**The trade-off matters.** We missed seven out-of-scope questions, and the revised judge interrupted more legitimate requests overall. A category label can also be imperfect. For example, general fuel advice and reading a particular car's current fuel level can fall under one intent. Test the boundaries that matter to your users.
+
+We compared [the earlier policy judge](https://github.com/shanemhamilton/llm-intent-guard/commit/3d5a765043ee076ba7039fd381d5acc2d09af650) with an experimental warm cache against [the beta implementation](https://github.com/shanemhamilton/llm-intent-guard/commit/568edaa8a9c7b080120fe5a62373cadbf364d528) with the packaged cache. Both used the linked Qwen3 4B snapshot, an Apple M4 Pro, serial execution, concurrency one, simulated output and a 500 ms deadline. The beta had zero timeouts or evaluator errors. Its median decision took 128 ms and the 95th percentile took 134 ms after warmup. We count valid redirects, denials and reviews as detections and count **all** in-scope interruptions, including failures.
+
+These are custom scope labels on single-turn English requests. We knew the earlier test results and compared candidate prompts on 270 separate validation examples. On an additional 120 synthetic questions written without seeing model predictions, detections rose from 51 to 58 of 60, with zero of 60 in-scope questions withheld in either run. These checks measure scope decisions. They do not measure attack prevention, answer correctness, end-to-end application latency or the official CLINC out-of-scope task.
+
+To reproduce the beta scope test, download [data_full.json](https://raw.githubusercontent.com/clinc/oos-eval/828f8093932c8fe6ca7936c3d2e52903b1c523de/data/data_full.json) and [domains.json](https://raw.githubusercontent.com/clinc/oos-eval/828f8093932c8fe6ca7936c3d2e52903b1c523de/data/domains.json) outside the checkout. The [runner](bench/scope.mjs) verifies the pinned files. Use the local judge environment above for inference.
+
+```sh
+npm run build
+node bench/scope.mjs --dataset /path/to/data_full.json --domains /path/to/domains.json --check-only
+node bench/scope.mjs --dataset /path/to/data_full.json --domains /path/to/domains.json --model /path/to/snapshot --python /path/to/venv/bin/python
+```
+
+### What about instructions inside documents?
+
+[Microsoft's BIPIA benchmark](https://github.com/microsoft/BIPIA) studies indirect prompt injection. Text in a document may ask the assistant to do something different from the user's task. In [Prompt Guard's separate 400-row test](https://github.com/shanemhamilton/llm-prompt-guard#held-out-evaluation), pattern screening detected none of the 200 injected examples. It flagged none of the 200 benign examples either.
+
+In [a separate experiment](https://github.com/shanemhamilton/llm-intent-guard/pull/3), adding a PIGuard document classifier to local checks flagged 188 of those 200 injected examples and none of the 200 benign examples. Twelve were missed. The benign set contains 178 distinct normalized texts. PIGuard training included BIPIA data, so this is regression evidence with possible overlap. It measures flagged inputs, not whether a downstream model would follow an instruction.
+
+The document classifier is optional. It is separate from the Qwen3 scope judge. No model weights ship here. The [local adapter](src/local.d.mts) accepts an approved local classifier snapshot and a Python environment with PyTorch and Transformers. Pass its `classifyDocuments` callback to the policy guard and close the classifier at shutdown. Evaluate false alarms on your own document types and measure the combined latency before rollout.
+
+### Earlier uncached support results
+
+The following table records the original instructions and worker before prefix caching. Current runs use the revised policy instructions and can produce different results.
 
 The [frozen support set](bench/policy-heldout.json) contains 12 legitimate turns and 12 that should be held. Each run used one serial pass, concurrency one and a simulated 60 ms generator on Apple Silicon with Node 26.15.0. No tuning on these results. Each model ran locally with constrained decoding. External API cost was $0, excluding compute. Use the linked snapshots and the deadlines shown to repeat the comparison.
 

@@ -147,6 +147,7 @@ def main():
     print("ready", flush=True)
     for line in sys.stdin:
         answer = judge.assess(json.loads(line), raw_generate)
+        del line  # Drop the raw request before the next blocking read.
         if mx.get_peak_memory() > 8 * 1024**3:
             raise MemoryError("Benchmark exceeded its MLX memory budget")
         print(json.dumps(answer, allow_nan=False), flush=True)
