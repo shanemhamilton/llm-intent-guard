@@ -10,10 +10,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./local": {
+      "types": "./src/local.d.mts",
+      "import": "./src/local.mjs"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "src/local.mjs",
+    "src/local.d.mts",
+    "bench/deberta_judge.py",
+    "bench/document_head.py"
   ],
   "engines": {
     "node": ">=20"
