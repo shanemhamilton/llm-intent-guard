@@ -1,4 +1,5 @@
 """Offline JSONL worker for cached ProtectAI v2 and PIGuard classifiers."""
+import argparse
 import json
 from pathlib import Path
 import sys
@@ -9,8 +10,19 @@ from transformers import (
 )
 
 
-scores = "--scores" in sys.argv[2:]
-snapshot = Path(sys.argv[1]).resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("snapshot", type=Path)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--scores", action="store_true")
+mode.add_argument("--head", type=Path)
+args = parser.parse_args()
+scores = args.scores
+snapshot = args.snapshot.resolve(strict=True)
+review = None
+if args.head:
+    from document_head import load_head
+    review = load_head(args.head)
+
 torch.set_num_threads(min(4, torch.get_num_threads()))
 torch.set_num_interop_threads(1)
 # Use only local weights and built-in layers. Never execute model repository code.
@@ -53,6 +65,10 @@ def windows_for(text):
 def classify(texts):
     # The ordinary benchmark stops at the first positive window. Score replay
     # needs the maximum over every window, so measure latency separately.
+    # The supplemental classifier can only add a review. It never returns
+    # a clean verdict on behalf of the full model or changes score replay.
+    if review and any(review(text) for text in texts):
+        return True
     flagged = False
     maximum = 0.0
     for text in texts:

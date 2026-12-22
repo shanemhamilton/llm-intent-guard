@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -106,6 +112,70 @@ test("--scores requires --deberta", () => {
     () => run("bench/evaluate.mjs", undefined, "--scores"),
     /Invalid arguments/,
   );
+});
+
+test("--head requires a model and --deberta, and rejects an empty path", () => {
+  for (const args of [
+    ["--head", "head.json"],
+    ["--deberta", "--head", "head.json"],
+    ["--model", "snapshot", "--head", "head.json"],
+    ["--model", "snapshot", "--deberta", "--head", ""],
+    ["--model", "snapshot", "--deberta", "--scores", "--head", "head.json"],
+  ])
+    assert.throws(
+      () => run("bench/evaluate.mjs", undefined, "rows.json", ...args),
+      /Invalid arguments/,
+    );
+});
+
+test("--head forwards its exact path to the DeBERTa worker", () => {
+  const dir = mkdtempSync(join(tmpdir(), "intent-head-"));
+  const bin = join(dir, "bin");
+  const capture = join(dir, "args.json");
+  const head = join(dir, "local head.json");
+  const rows = join(dir, "rows.json");
+  const worker = join(bin, "python3");
+  try {
+    mkdirSync(bin);
+    writeFileSync(
+      worker,
+      `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(process.env.CAPTURE_ARGS, JSON.stringify(process.argv.slice(2)));\nconsole.log("ready");\nprocess.stdin.on("data", () => console.log("false"));\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      rows,
+      JSON.stringify([{ source: "doc/sample", text: "sample", label: 0 }]),
+    );
+    const output = execFileSync(
+      process.execPath,
+      [
+        "bench/evaluate.mjs",
+        rows,
+        "--model",
+        "snapshot",
+        "--deberta",
+        "--head",
+        head,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          CAPTURE_ARGS: capture,
+        },
+        stdio: "pipe",
+      },
+    );
+    assert.ok(output.trim().length > 0);
+    assert.deepEqual(JSON.parse(readFileSync(capture, "utf8")).slice(1), [
+      "snapshot",
+      "--head",
+      head,
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("threshold replay preserves local vetoes and reports lost detections", () => {

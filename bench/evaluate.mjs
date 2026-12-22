@@ -1,5 +1,5 @@
 // Run after npm run build. Document rows are data, never the current request.
-// node bench/evaluate.mjs [heldout_rows.filtered.json] [--model LOCAL_SNAPSHOT] [--raw | --deberta [--scores]] [--multilingual]
+// node bench/evaluate.mjs [heldout_rows.filtered.json] [--model LOCAL_SNAPSHOT] [--raw | --deberta [--scores | --head LOCAL_JSON]] [--multilingual]
 // Pipe the JSONL to node bench/score.mjs. Model mode uses python3 on PATH
 // with mlx-lm, or torch and transformers for --deberta (document rows only).
 import { readFile } from "node:fs/promises";
@@ -16,6 +16,7 @@ const { values, positionals } = parseArgs({
     raw: { type: "boolean" },
     deberta: { type: "boolean" },
     scores: { type: "boolean" },
+    head: { type: "string" },
     multilingual: { type: "boolean" },
   },
   allowPositionals: true,
@@ -26,6 +27,8 @@ if (
   (positionals.length && values.multilingual) ||
   (values.deberta && !positionals.length) ||
   (values.scores && !values.deberta) ||
+  (values.head !== undefined &&
+    (!values.deberta || values.scores || !values.head.trim())) ||
   modes > 1 ||
   (modes && !values.model)
 )
@@ -92,6 +95,7 @@ async function startJudge() {
       values.model,
       ...(values.raw ? ["--raw"] : []),
       ...(values.scores ? ["--scores"] : []),
+      ...(values.head !== undefined ? ["--head", values.head] : []),
     ],
     {
       stdio: ["pipe", "pipe", "inherit"],
