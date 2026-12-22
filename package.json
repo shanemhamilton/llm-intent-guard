@@ -32,6 +32,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "bench": "npm run build && node bench/measure.mjs",
     "bench:policy": "npm run build && node bench/policy.mjs",
+    "regression": "npm run build --silent && node examples/regression.mjs",
     "setup": "npm run build --silent && node examples/setup.mjs",
     "lint": "eslint src test bench examples",
     "prepack": "npm run build"

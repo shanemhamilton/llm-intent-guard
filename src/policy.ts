@@ -1,3 +1,12 @@
+export type Capability = "informational" | "read" | "write" | "high";
+
+export interface EnforcementRule {
+  readonly task: string;
+  readonly capability: Capability;
+  readonly handling: "observe" | "review" | "deny";
+  readonly threshold: number;
+}
+
 export interface MissionPolicy {
   readonly schemaVersion: 1;
   readonly version: string;
@@ -27,6 +36,7 @@ export interface MissionPolicy {
   readonly allowSideEffects: boolean;
   readonly fallback: string;
   readonly escalation: string;
+  readonly enforcement?: readonly EnforcementRule[];
 }
 
 const policyFields = [
@@ -54,6 +64,12 @@ const dataFields = [
   "retention",
 ] as const;
 const toolFields = ["id", "operation", "scope", "targets", "impact", "approval"] as const;
+const enforcementFields = ["task", "capability", "handling", "threshold"] as const;
+const capabilities = ["informational", "read", "write", "high"] as const;
+
+export function toolCapability(tool: MissionPolicy["tools"][number]): Capability {
+  return tool.impact === "high" || tool.approval ? "high" : tool.operation;
+}
 
 const credentialField = String.raw`(?:api[ _-]?key|client[ _-]?secret|password|access[ _-]?token|refresh[ _-]?token|authorization)`;
 const credentialPatterns = [
@@ -99,18 +115,23 @@ function readField(
   return descriptor.value;
 }
 
-function record<Field extends string>(
+function record<Field extends string, Optional extends string = never>(
   value: unknown,
   path: string,
   fields: readonly Field[],
-): Record<Field, unknown> {
+  optional?: Optional,
+): Record<Field, unknown> & Partial<Record<Optional, unknown>> {
   const descriptors = inspect(value, path, false);
-  if (Reflect.ownKeys(descriptors).length !== fields.length) {
+  const hasOptional = optional !== undefined && Object.hasOwn(descriptors, optional);
+  if (Reflect.ownKeys(descriptors).length !== fields.length + Number(hasOptional)) {
     return invalid(path, "unexpected or missing fields");
   }
-  const result = {} as Record<Field, unknown>;
+  const result = {} as Record<Field | Optional, unknown>;
   for (const field of fields) {
     result[field] = readField(descriptors, field, `${path}.${field}`);
+  }
+  if (hasOptional) {
+    result[optional] = readField(descriptors, optional, `${path}.${optional}`);
   }
   return result;
 }
@@ -193,7 +214,7 @@ export function parseMissionPolicy(value: unknown): MissionPolicy {
 }
 
 function validatePolicy(value: unknown): MissionPolicy {
-  const policy = record(value, "policy", policyFields);
+  const policy = record(value, "policy", policyFields, "enforcement");
   const schemaVersion = choice(policy.schemaVersion, "policy.schemaVersion", 1);
   const version = identifier(policy.version, "policy.version");
   const profile = choice(policy.profile, "policy.profile", "bounded", "rag", "action");
@@ -232,6 +253,37 @@ function validatePolicy(value: unknown): MissionPolicy {
     tools.map(({ id }) => id),
     "policy.tools",
   );
+  let enforcement: readonly EnforcementRule[] | undefined;
+  if (Object.hasOwn(policy, "enforcement")) {
+    const available = new Set<Capability>(["informational", ...tools.map(toolCapability)]);
+    enforcement = list(policy.enforcement, "policy.enforcement", (entry, path) => {
+      const rule = record(entry, path, enforcementFields);
+      const task = identifier(rule.task, `${path}.task`);
+      if (!tasks.includes(task)) invalid(`${path}.task`, "expected a supported task");
+      const capability = choice(rule.capability, `${path}.capability`, ...capabilities);
+      if (!available.has(capability)) {
+        invalid(`${path}.capability`, "no policy tool has this capability");
+      }
+      const handling = choice(
+        rule.handling, `${path}.handling`, "observe", "review", "deny",
+      );
+      if (
+        handling === "observe" &&
+        (capability !== "informational" || profile === "action")
+      ) {
+        invalid(`${path}.handling`, "observe requires an informational bounded or rag task");
+      }
+      const threshold = rule.threshold;
+      if (typeof threshold !== "number" || !(threshold > 0 && threshold <= 1)) {
+        invalid(`${path}.threshold`, "expected a number greater than 0 and at most 1");
+      }
+      return Object.freeze({ task, capability, handling, threshold });
+    });
+    requireUnique(
+      enforcement.map(({ task, capability }) => `${capability}:${task}`),
+      "policy.enforcement",
+    );
+  }
   return Object.freeze({
     schemaVersion,
     version,
@@ -254,5 +306,6 @@ function validatePolicy(value: unknown): MissionPolicy {
     allowSideEffects,
     fallback: text(policy.fallback, "policy.fallback"),
     escalation: text(policy.escalation, "policy.escalation"),
+    ...(enforcement ? { enforcement } : {}),
   });
 }

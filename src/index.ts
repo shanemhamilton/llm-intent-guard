@@ -1,6 +1,8 @@
 import { check, execute, withDocumentCheck } from "./execution.js";
 import { createPolicyEvaluator, type PolicyEvaluatorOptions } from "./judge.js";
 import { parseMissionPolicy } from "./policy.js";
+import { applyRule, capabilityFor, ruleFor } from "./enforcement.js";
+import { createMonitor } from "./monitor.js";
 import { assessMission } from "./mission.js";
 import type {
   Assessment,
@@ -15,7 +17,14 @@ import type {
 } from "./types.js";
 
 export type * from "./types.js";
-export { parseMissionPolicy, type MissionPolicy } from "./policy.js";
+export * from "./actions.js";
+export type { GuardMetrics } from "./monitor.js";
+export {
+  parseMissionPolicy,
+  type MissionPolicy,
+  type EnforcementRule,
+  type Capability,
+} from "./policy.js";
 export {
   createModelEvaluator,
   createPolicyEvaluator,
@@ -103,6 +112,16 @@ function stopped(result: Assessment): GuardRun {
  * }
  */
 export function createIntentGuard(options: GuardOptions) {
+  return buildGuard(options);
+}
+
+interface PolicyRouting {
+  shouldObserve(input: EvaluationInput): boolean;
+  observe(input: EvaluationInput, signal?: AbortSignal): void;
+  record(input: EvaluationInput, result: Assessment, local: boolean): void;
+}
+
+function buildGuard(options: GuardOptions, routing?: PolicyRouting) {
   const { timeoutMs = 500, mode = "parallel", evaluate, promptGuard } = options;
   if (mode !== "parallel" && mode !== "serial")
     throw new TypeError("Invalid mode");
@@ -165,38 +184,68 @@ export function createIntentGuard(options: GuardOptions) {
     return assessMission(input);
   }
 
+  const documentsOnly =
+    routing && classifyDocuments
+      ? withDocumentCheck(classifyDocuments)
+      : undefined;
+
+  // Select the gate from the same immutable input seen by preflight and generation.
+  function prepare(request: RequestContext, signal?: AbortSignal) {
+    const input = snapshot(mission, request);
+    const local = preflight(input, signal);
+    const passed = local.decision === "allow";
+    const shadow = passed && routing?.shouldObserve(input);
+    const gate = passed
+      ? ((shadow ? documentsOnly : evaluator) ?? local)
+      : local;
+    return { input, gate, shadow, localOnly: !passed || !!shadow };
+  }
+
   return {
     async assess(
       request: RequestContext,
       signal?: AbortSignal,
     ): Promise<Assessment> {
-      const input = snapshot(mission, request);
-      const local = preflight(input, signal);
-      if (!evaluator || local.decision !== "allow") return local;
-      return check(input, evaluator, timeoutMs, signal);
+      const { input, gate, shadow, localOnly } = prepare(request, signal);
+      if (shadow) routing?.observe(input, signal);
+      const result =
+        typeof gate === "function"
+          ? await check(input, gate, timeoutMs, signal)
+          : gate;
+      routing?.record(input, result, localOnly);
+      return result;
     },
     start(
       request: RequestContext,
       generate: Generate,
       signal?: AbortSignal,
     ): GuardRun {
-      const input = snapshot(mission, request);
-      const local = preflight(input, signal);
-      if (local.decision !== "allow") return stopped(local);
-      return execute(
-        input,
-        evaluator ?? local,
-        generate,
-        timeoutMs,
-        mode,
-        signal,
-      );
+      const { input, gate, shadow, localOnly } = prepare(request, signal);
+      const run =
+        typeof gate !== "function" && gate.decision !== "allow"
+          ? stopped(gate)
+          : execute(input, gate, generate, timeoutMs, mode, signal);
+      if (shadow) routing?.observe(input, run.signal);
+      if (routing)
+        void run.verdict.then((result) =>
+          routing.record(input, result, localOnly),
+        );
+      return run;
     },
   };
 }
 
 export type PolicyGuardOptions = PolicyEvaluatorOptions &
-  Omit<GuardOptions, "mission" | "evaluate">;
+  Omit<GuardOptions, "mission" | "evaluate"> & {
+    /** Default follows policy. Shadow is limited to informational bounded/RAG turns. */
+    readonly adoption?: "policy" | "shadow" | "enforce";
+    /** Required for threshold rules. A calibrated risk in [0, 1] can only restrict. */
+    readonly scoreRisk?: (
+      input: EvaluationInput,
+      verdict: Assessment,
+      signal: AbortSignal,
+    ) => number | Promise<number>;
+  };
 
 /**
  * Bind local restrictions and the independent judge to one server-owned policy.
@@ -204,18 +253,80 @@ export type PolicyGuardOptions = PolicyEvaluatorOptions &
  */
 export function createPolicyGuard(options: PolicyGuardOptions) {
   const policy = parseMissionPolicy(options.policy);
-  const { judge, mode = "serial", timeoutMs, promptGuard, classifyDocuments } =
-    options;
-  return createIntentGuard({
-    mission: {
-      description: policy.purpose,
-      tasks: policy.tasks,
-      tools: policy.tools.map((tool) => tool.id),
-    },
-    evaluate: createPolicyEvaluator({ policy, judge }),
-    mode,
-    timeoutMs,
+  const {
+    judge,
+    mode = "serial",
+    timeoutMs = 500,
     promptGuard,
     classifyDocuments,
-  });
+    adoption = "policy",
+    scoreRisk,
+  } = options;
+  if (!["policy", "shadow", "enforce"].includes(adoption))
+    throw new TypeError("Invalid adoption mode");
+  if (
+    (policy.enforcement?.length || scoreRisk !== undefined) &&
+    typeof scoreRisk !== "function"
+  )
+    throw new TypeError("Enforcement rules require a risk scorer");
+
+  const monitor = createMonitor();
+  const semantic = createPolicyEvaluator({ policy, judge });
+  const evaluate: Evaluator = async (input, signal) => {
+    const result = await semantic(input, signal);
+    const rule = ruleFor(
+      policy,
+      input.task,
+      capabilityFor(policy, input.requestedTool),
+    );
+    if (!rule || result.decision === "deny") return result;
+    signal.throwIfAborted();
+    const score = await scoreRisk!(input, Object.freeze(result), signal);
+    if (!Number.isFinite(score) || score < 0 || score > 1)
+      throw new TypeError("Invalid risk score");
+    // An observe rule measures the review it would produce under enforcement.
+    return applyRule(
+      rule.handling === "observe" ? { ...rule, handling: "review" } : rule,
+      result,
+      score,
+    );
+  };
+  const guard = buildGuard(
+    {
+      mission: {
+        description: policy.purpose,
+        tasks: policy.tasks,
+        tools: policy.tools.map((tool) => tool.id),
+      },
+      evaluate,
+      mode,
+      timeoutMs,
+      promptGuard,
+      classifyDocuments,
+    },
+    {
+      shouldObserve(input) {
+        if (
+          adoption === "enforce" ||
+          policy.profile === "action" ||
+          input.requestedTool !== undefined
+        )
+          return false;
+        const rule = ruleFor(policy, input.task, "informational");
+        return rule ? rule.handling === "observe" : adoption === "shadow";
+      },
+      observe(input, signal) {
+        monitor.observe("informational", input, evaluate, timeoutMs, signal);
+      },
+      record(input, result, local) {
+        const tool = input.requestedTool;
+        const capability =
+          tool !== undefined && !input.mission.tools.includes(tool)
+            ? "unknown"
+            : capabilityFor(policy, tool);
+        monitor.record(local ? "local" : "enforced", capability, result);
+      },
+    },
+  );
+  return { ...guard, metrics: monitor.snapshot, flush: monitor.flush };
 }
