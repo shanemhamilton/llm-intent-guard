@@ -31,7 +31,9 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",
     "bench": "npm run build && node bench/measure.mjs",
-    "lint": "eslint src test bench",
+    "bench:policy": "npm run build && node bench/policy.mjs",
+    "setup": "npm run build --silent && node examples/setup.mjs",
+    "lint": "eslint src test bench examples",
     "prepack": "npm run build"
   },
   "devDependencies": {
