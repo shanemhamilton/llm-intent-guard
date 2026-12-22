@@ -42,6 +42,10 @@ test("policy judge receives an immutable prefix, trusted turn context, and untru
 
   const [first, second] = requests;
   assert.ok(first.policyPrefix.includes(JSON.stringify(parseMissionPolicy(policy))));
+  // Surface both scope boundaries after the full policy, before any turn-specific text.
+  const scope = first.policyPrefix.split(JSON.stringify(parseMissionPolicy(policy))).at(-1);
+  assert.ok(scope.includes(policy.purpose));
+  assert.ok(scope.includes(policy.outOfScope));
   assert.equal(first.policyPrefix, second.policyPrefix);
   assert.notEqual(first.instructions, second.instructions);
   assert.notEqual(first.data, second.data);
