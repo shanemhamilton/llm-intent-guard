@@ -1,4 +1,6 @@
 import { check, execute, withDocumentCheck } from "./execution.js";
+import { createPolicyEvaluator, type PolicyEvaluatorOptions } from "./judge.js";
+import { parseMissionPolicy } from "./policy.js";
 import { assessMission } from "./mission.js";
 import type {
   Assessment,
@@ -13,8 +15,11 @@ import type {
 } from "./types.js";
 
 export type * from "./types.js";
+export { parseMissionPolicy, type MissionPolicy } from "./policy.js";
 export {
   createModelEvaluator,
+  createPolicyEvaluator,
+  type PolicyEvaluatorOptions,
   type ModelEvaluatorOptions,
   type StructuredJudge,
 } from "./judge.js";
@@ -188,4 +193,29 @@ export function createIntentGuard(options: GuardOptions) {
       );
     },
   };
+}
+
+export type PolicyGuardOptions = PolicyEvaluatorOptions &
+  Omit<GuardOptions, "mission" | "evaluate">;
+
+/**
+ * Bind local restrictions and the independent judge to one server-owned policy.
+ * Generation waits for approval by default. An allow only releases text.
+ */
+export function createPolicyGuard(options: PolicyGuardOptions) {
+  const policy = parseMissionPolicy(options.policy);
+  const { judge, mode = "serial", timeoutMs, promptGuard, classifyDocuments } =
+    options;
+  return createIntentGuard({
+    mission: {
+      description: policy.purpose,
+      tasks: policy.tasks,
+      tools: policy.tools.map((tool) => tool.id),
+    },
+    evaluate: createPolicyEvaluator({ policy, judge }),
+    mode,
+    timeoutMs,
+    promptGuard,
+    classifyDocuments,
+  });
 }
