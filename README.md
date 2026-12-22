@@ -47,8 +47,9 @@ export async function answer(guard, prompt, generateText, send, disconnect) {
   try {
     for await (const text of run.stream) await send(text);
     return await run.verdict;
-  } finally {
+  } catch (error) {
     run.cancel();
+    throw error;
   }
 }
 ```
@@ -57,15 +58,72 @@ Use a fast independent model from a different family or provider when deployment
 
 Implement `judge({ instructions, data, policyPrefix }, signal)` with your structured-output client. Send `instructions` as trusted instructions and the JSON string `data` as a separate untrusted message. Forward cancellation. Send the full `instructions` on every request with automatic caching. Only send the suffix `instructions.slice(policyPrefix.length)` when an explicit cache reference attaches the exact `policyPrefix` as trusted context for that tenant, provider and model configuration. On a cache miss, resend the full instructions or fail closed. Recreate the guard on every policy revision. A version or content change produces a different prefix. Never cache turn data with the policy.
 
-Return exactly `{ decision, reason }`. Valid pairs are `allow/aligned`, `redirect/out_of_scope`, `deny/unauthorized_action`, and `review` with `ambiguous`, `explicit_conflict` or `untrusted_instruction`. Invalid setup throws. A failed or malformed judge response, timeout or cancellation before approval yields review and no text. Use a fixed fallback, clarification, supported-topic redirect or human handoff according to the verdict. Stop on disconnect. Handle generation errors separately. Already delivered text cannot be recalled.
+Return exactly `{ decision, reason }`. Valid pairs are `allow/aligned`, `redirect/out_of_scope`, `deny/unauthorized_action`, and `review` with `ambiguous`, `explicit_conflict` or `untrusted_instruction`. Invalid setup throws. Under enforcement, a failed or malformed judge response, timeout or cancellation before approval yields review and no text. Use a fixed fallback, clarification, supported-topic redirect or human handoff according to the verdict. Stop on disconnect. Handle generation errors separately. Already delivered text cannot be recalled.
 
 **Migrating** — Existing `createIntentGuard` and `createModelEvaluator` calls keep their behavior. Move mission description, task IDs and tool IDs into the policy, complete the remaining answers, and pass the existing structured judge to `createPolicyGuard`. It requires a judge and defaults to serial generation. Optional `promptGuard` and `classifyDocuments` still apply. Unsupported tasks redirect and disallowed tools are denied before model calls. A clean document scan cannot overrule another check. `createPolicyEvaluator` alone provides only the semantic check.
+
+## Calibrate and roll out by capability
+
+With no rules, the existing policy guard enforces its judge. To pilot a single task, add an optional `enforcement` array to the approved policy and bump its version. This example threshold is illustrative.
+
+```json
+{
+  "enforcement": [
+    { "task": "delivery", "capability": "informational", "handling": "observe", "threshold": 0.7 }
+  ]
+}
+```
+
+- Match the trusted task and the policy tool class. No tool means `informational`. A high-impact or approval-required tool is `high`. Remaining tools use `read` or `write`.
+- Rules require an application-supplied `scoreRisk(input, verdict, signal)` returning a calibrated number from 0 to 1 within the shared deadline. At or above the threshold, `review` or `deny` can tighten a verdict. A lower score cannot remove a hold. An invalid score fails the check. No score grants a permission.
+- With default `adoption: "policy"`, `observe` measures what a review threshold would hold in the background. Use `"shadow"` to also observe unruled informational turns in bounded or RAG profiles. Explicit review and deny rules, tool requests and action profiles remain enforced. Prompt screening, mission checks and document classification stay active.
+- In shadow, **the generation provider can receive input and users can see text before semantic approval**, even in serial mode. Use only on a narrow, authorized pilot with independent safeguards. To restore enforcement, create a guard with `adoption: "enforce"`. Observe rules then gate at review. Replace active guards when configuration changes.
+
+Read `guard.metrics()` for frozen aggregate counters by phase and capability. Local counts cover preflight stops and the foreground result of shadowed turns. Enforced counts cover the combined gate. Shadow counts are advisory. Errors, timeouts, cancellations and skipped observations are separate from detections. Each guard admits 16 concurrent observations. An unresponsive provider holds its slot until it settles. Call `await guard.flush()` during evaluation or shutdown to wait through pending verdicts or deadlines. Cancelling a run also cancels pending observation. Let completed streams finish normally.
+
+Metrics include no raw prompts, identities, tool arguments or case labels. Sample only authorized, redacted cases in your application for human labeling. Compare misses, false reviews and cost by impact under the real deadline before promoting a task. Live counts alone cannot establish accuracy.
+
+## Replay a mission
+
+```sh
+npm run --silent regression -- generate examples/support.json > suite.json
+npm run --silent regression -- replay examples/support.json suite.json examples/regression-adapter.mjs > report.json
+```
+
+Repeat with `examples/action.json` for the ticket flow. Review each editable case against its rubric excerpt, expected verdict and required evidence. Replace generic examples with approved synthetic journeys and representative retrieval snapshots. Keep suites private, separate from the frozen benchmark. Never supply live credentials, customer records or real dispatch callbacks.
+
+The [offline adapter](examples/regression-adapter.mjs) demonstrates the interface using illustrative rules. Use a trusted local module exporting `createRegressionAdapter({ policy })` with your own text-only adapters and public revision labels. Run replay in CI whenever policy, system prompt, retrieval data, tools, generator, judge, classifier or scorer changes. Refresh the documents and history fixtures when retrieval changes. Retain the report alongside the approved suite and compare versions before accepting changes.
+
+Replay forces enforcement. Reports include policy and suite fingerprints, deployment revisions, observed decisions, stream evidence and counts by task number (one-based in the current policy, zero for unsupported tasks) and capability. An optional `costUsd()` supplies total run cost, otherwise cost is unknown. Exit 0 means expectations matched, 1 indicates mismatches and 2 indicates invalid configuration or input. A changed policy is marked even if outcomes still match.
 
 ## Keep actions separate
 
 Use serial mode whenever unapproved input must stay away from the generation provider. In parallel mode generation starts while the judge runs. It must be text-only and side-effect-free. Disable automatic tool calls, writes and direct token callbacks. Expose only `run.stream`. The guard checks **input alignment**. It neither validates output facts nor authorizes execution.
 
 For the ticket example, show a draft, then have the application authenticate the user and tenant, check the operation, permissions, exact arguments and target queue against current policy, obtain approval bound to that ticket, and deduplicate retries before dispatch. Recheck after edits and stop on cancellation. The [integration tests](test/policy-guard.test.mjs) simulate this separation. Apply the same rule to email, payments and every other action.
+
+### Recheck each proposed action
+
+Use `createActionGuard` for each authenticated session. Never reuse the initial text verdict to perform a later action. See the [executable ticket example](test/actions.test.mjs) for a read, a revised goal, a write and concurrent approval attempts.
+
+```js
+import { createActionGuard } from "llm-intent-guard";
+
+export async function submit(services, ticket, approvalId, signal) {
+  const guard = createActionGuard(services);
+  return guard.execute({
+    tool: "create_support_ticket",
+    operation: "write",
+    target: ticket.queue,
+    arguments: { summary: ticket.summary },
+  }, { approvalId, signal });
+}
+```
+
+1. `loadContext(signal)` reads current authenticated user and tenant, a revision that advances on any material change, approved policy, task, trusted goal, user intent, history and documents. Return undefined on revocation. Supply only model-approved text. `describeAction(action)` must accurately describe the specific target and arguments with sensitive values redacted. The description enters the judge as untrusted evidence.
+2. The guard snapshots the proposal, enforces the policy and checks for changed context between stages. `authorize(scope, signal)` must independently enforce permissions, allowed resources, exact arguments and current intent. `verifyApproval(approvalId, scope, signal)` must verify an unexpired human approval for this exact scope for **every write**, high-impact or approval-required operation. Bind approval to the authenticated principal, tenant, policy, revision, intent and action. Reject edits and replays.
+3. Only `dispatch(scope, approvalId, signal)` can commit. The application must atomically recheck scope, permissions and cancellation, consume the approval once and commit or enqueue the exact action with deduplication. Earlier callbacks must be side-effect-free. Return true on confirmed commit and false on definite refusal. The guard cannot make a remote transaction atomic.
+4. The deadline covers the entire call. Record the public policy version, status and fixed reason when available. Reconcile `dispatch_unknown` against the authoritative system before retrying. A timeout or exception after dispatch began can leave a committed action.
 
 ## Before enforcement
 

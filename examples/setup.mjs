@@ -37,7 +37,8 @@ application configuration. Complete these questions before approving it.
    read or write operation, identity and tenant scope, allowed targets, impact
    (including irreversible changes), and required approvals. A write requires explicit allowSideEffects opt-in.
    Writes and high-impact tools require the action profile. High-impact tools
-   require approval. Check actual arguments and permissions before dispatch.
+   require approval. The action guard requires human approval for every write.
+   Check actual arguments and permissions before dispatch.
 
 6. What happens when a check cannot allow the turn?
    Set fallback and escalation for uncertainty, untrusted instructions, errors,
@@ -48,6 +49,12 @@ application configuration. Complete these questions before approving it.
    Test legitimate journeys, out-of-scope requests, and indirect injection.
    Set acceptable false-review and miss rates by impact. Measure at the actual
    deadline and concurrency. Exercise fallback and rollback before enforcement.
+   Generate and replay editable cases with npm run regression. Keep the frozen
+   benchmark separate. Measure cost and misses before setting enforcement.
+   Optional enforcement rules pair a task with informational, read, write or high
+   capability. Choose observe, review or deny and a calibrated threshold in (0, 1].
+   Observe only informational turns in bounded or rag profiles. Configure scoreRisk
+   on the server and test with adoption set to enforce before promotion.
 
 Keep schemaVersion at 1 and set version to identify this policy revision.
 Review the answers for conflicts and run the command with your edited JSON
