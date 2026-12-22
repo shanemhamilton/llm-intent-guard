@@ -41,7 +41,9 @@ export async function createLocalClassifier({
       for (const job of queue.splice(0)) job.finish(unavailable());
       active?.finish(unavailable());
       active = undefined;
-      child.kill();
+      // This read-only worker has nothing to flush. A stalled interpreter
+      // must not keep the application or pending documents alive.
+      child.kill("SIGKILL");
     }
     return exited;
   }

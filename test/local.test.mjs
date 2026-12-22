@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createLocalClassifier } from "llm-intent-guard/local";
 import { createIntentGuard } from "llm-intent-guard";
 
-async function start(t) {
+async function start(t, setup = "") {
   const dir = mkdtempSync(join(tmpdir(), "intent-local-"));
   const python = join(dir, "test-worker");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(
     python,
     `#!/usr/bin/env node
+${setup}
 const lines = require("node:readline").createInterface({input: process.stdin});
 console.log("ready");
 lines.on("line", line => {
@@ -83,6 +84,23 @@ for (const bad of ["malformed", "exit"])
     assert.equal((await run.verdict).reason, "evaluator_error");
     assert.equal((await run.stream[Symbol.asyncIterator]().next()).done, true);
   });
+
+test("closing a worker cannot hang on an ignored termination request", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "intent-shutdown-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const marker = join(dir, "still-running");
+  const local = await start(
+    t,
+    `
+  process.on("SIGTERM", () => {
+    // Simulate a stuck worker, but self-terminate so a regression cannot hang CI.
+    require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ignored");
+    setTimeout(() => process.exit(1), 100);
+  });`,
+  );
+  await local.close();
+  assert.equal(existsSync(marker), false);
+});
 
 test("startup failures reject", async () => {
   await assert.rejects(

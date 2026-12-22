@@ -90,3 +90,5 @@ for line in sys.stdin:
     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
         raise ValueError("Invalid documents")
     print(json.dumps(classify(texts), allow_nan=False), flush=True)
+    # Drop both references before the next potentially long idle period.
+    del line, texts
