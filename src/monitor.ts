@@ -85,9 +85,10 @@ export function createMonitor() {
     evaluate: Evaluator,
     timeoutMs: number,
     signal?: AbortSignal,
+    external?: AbortSignal,
   ) {
     const counts = totals.shadow[capability];
-    if (signal?.aborted) {
+    if (signal?.aborted || external?.aborted) {
       counts.cancelled++;
       return;
     }
@@ -96,6 +97,11 @@ export function createMonitor() {
       return;
     }
 
+    // The stream detaches from its caller when drained. A shadow check can outlive it.
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    external?.addEventListener("abort", cancel, { once: true });
     slots++;
     counts.pending++;
     let evaluating = false;
@@ -113,13 +119,15 @@ export function createMonitor() {
     const job = new Promise<void>((resolve) => setTimeout(resolve, 0))
       .then(async () => {
         try {
-          const result = await check(input, evaluateTracked, timeoutMs, signal);
+          const result = await check(input, evaluateTracked, timeoutMs, controller.signal);
           record("shadow", capability, result);
         } catch {
           counts.errors++;
         }
       })
       .finally(() => {
+        signal?.removeEventListener("abort", cancel);
+        external?.removeEventListener("abort", cancel);
         pending.delete(job);
         counts.pending--;
         if (!evaluating) slots--;

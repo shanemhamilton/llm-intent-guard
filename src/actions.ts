@@ -361,6 +361,7 @@ export function createActionGuard(options: ActionGuardOptions) {
         const scopeChanged = Symbol();
         const confirmation = await stage(() => {
           if (!sameProposal()) return scopeChanged;
+          assertActive();
           dispatchStarted = true;
           return dispatch(scope, approvalRequired ? approvalId : undefined, signal);
         });

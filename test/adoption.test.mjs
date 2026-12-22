@@ -169,3 +169,34 @@ test("shadow errors and deadlines never count as detections", async () => {
   assert.equal(counts.timeouts, 1);
   assert.equal(counts.review, 0);
 });
+
+test("the caller can stop a queued or active observation after the stream finishes", async () => {
+  for (const active of [false, true]) {
+    const stop = new AbortController();
+    let calls = 0;
+    let entered;
+    const judging = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const guard = createPolicyGuard({
+      policy: support,
+      adoption: "shadow",
+      timeoutMs: 200,
+      judge(_request, signal) {
+        calls++;
+        entered(signal);
+        return new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve(allow())),
+        );
+      },
+    });
+    const run = guard.start(request, draft, stop.signal);
+    for await (const chunk of run.stream) assert.equal(chunk, "response");
+    const signal = active ? await judging : undefined;
+    stop.abort();
+    await guard.flush();
+    assert.equal(calls, active ? 1 : 0);
+    if (active) assert.equal(signal.aborted, true);
+    assert.equal(guard.metrics().shadow.informational.cancelled, 1);
+  }
+});

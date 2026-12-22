@@ -117,7 +117,11 @@ export function createIntentGuard(options: GuardOptions) {
 
 interface PolicyRouting {
   shouldObserve(input: EvaluationInput): boolean;
-  observe(input: EvaluationInput, signal?: AbortSignal): void;
+  observe(
+    input: EvaluationInput,
+    signal?: AbortSignal,
+    external?: AbortSignal,
+  ): void;
   record(input: EvaluationInput, result: Assessment, local: boolean): void;
 }
 
@@ -225,7 +229,7 @@ function buildGuard(options: GuardOptions, routing?: PolicyRouting) {
         typeof gate !== "function" && gate.decision !== "allow"
           ? stopped(gate)
           : execute(input, gate, generate, timeoutMs, mode, signal);
-      if (shadow) routing?.observe(input, run.signal);
+      if (shadow) routing?.observe(input, run.signal, signal);
       if (routing)
         void run.verdict.then((result) =>
           routing.record(input, result, localOnly),
@@ -315,8 +319,15 @@ export function createPolicyGuard(options: PolicyGuardOptions) {
         const rule = ruleFor(policy, input.task, "informational");
         return rule ? rule.handling === "observe" : adoption === "shadow";
       },
-      observe(input, signal) {
-        monitor.observe("informational", input, evaluate, timeoutMs, signal);
+      observe(input, signal, external) {
+        monitor.observe(
+          "informational",
+          input,
+          evaluate,
+          timeoutMs,
+          signal,
+          external,
+        );
       },
       record(input, result, local) {
         const tool = input.requestedTool;

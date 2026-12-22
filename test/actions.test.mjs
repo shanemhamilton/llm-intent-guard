@@ -449,3 +449,20 @@ test("dispatch must explicitly confirm success and errors preserve an unknown ou
     });
   }
 });
+
+test("a deadline reached during the final proposal comparison prevents dispatch", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { state, guard, approve } = harness();
+  let comparisons = 0;
+  const action = new Proxy(proposal(), {
+    ownKeys(target) {
+      // Advance the clock during the final synchronous check after refreshing context.
+      if (state.calls.includes("verifyApproval") && ++comparisons === 2) now = 500;
+      return Reflect.ownKeys(target);
+    },
+  });
+  const result = await guard.execute(action, { approvalId: approve() });
+  assert.deepEqual(state.dispatched, []);
+  assert.equal(result.reason, "timeout");
+});
