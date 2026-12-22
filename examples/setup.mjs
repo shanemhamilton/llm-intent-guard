@@ -75,17 +75,8 @@ async function validateFile(path) {
     return;
   }
 
-  let input;
   try {
-    input = JSON.parse(content);
-  } catch {
-    console.error("Policy file must contain valid JSON.");
-    process.exitCode = 1;
-    return;
-  }
-
-  try {
-    process.stdout.write(`${JSON.stringify(parseMissionPolicy(input), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(parseMissionPolicy(content), null, 2)}\n`);
   } catch (error) {
     // The parser diagnostic uses fixed schema paths and never echoes input.
     console.error(error.message);

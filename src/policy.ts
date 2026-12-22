@@ -171,8 +171,28 @@ function requireUnique(ids: readonly string[], field: string): void {
   if (new Set(ids).size !== ids.length) invalid(field, "identifiers must be unique");
 }
 
-/** Validate application-owned JSON policy and return a detached, deeply frozen copy. */
+// In valid JSON, every colon outside a string separates a member name and value.
+// JSON.parse collapses duplicate names, including equivalent escaped spellings.
+function memberCount(json: string): number {
+  return json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
+}
+
+/** Pass the original JSON text to detect duplicate fields, or a trusted configuration object. */
 export function parseMissionPolicy(value: unknown): MissionPolicy {
+  if (typeof value !== "string") return validatePolicy(value);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    invalid("policy", "expected valid JSON");
+  }
+  const policy = validatePolicy(parsed);
+  if (memberCount(value) !== memberCount(JSON.stringify(policy)))
+    invalid("policy", "duplicate fields");
+  return policy;
+}
+
+function validatePolicy(value: unknown): MissionPolicy {
   const policy = record(value, "policy", policyFields);
   const schemaVersion = choice(policy.schemaVersion, "policy.schemaVersion", 1);
   const version = identifier(policy.version, "policy.version");

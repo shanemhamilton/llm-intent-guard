@@ -23,7 +23,7 @@ npm run --silent setup -- examples/action.json
 
 Copy [the FAQ policy](examples/support.json) or [the ticket policy](examples/action.json) to an application-owned draft. Answer the seven setup questions and give each revision a unique `version`. Use `schemaVersion: 1`. Start with an empty tools list. Writes require the action profile and explicit side effect opt-in. High-impact operations require that profile and human approval.
 
-Run `npm run --silent setup -- draft.json > candidate.json` with a **new** output path. Check for success before using the formatted JSON. The parser rejects incomplete fields, duplicate IDs, unsupported combinations, unknown keys and some obvious credentials. Keep secrets, customer records and provider settings outside the draft. The parser cannot find every secret or contradiction in prose. Have an owner review the diff, including authority changes, retention, recipients, tool scope, fallback and escalation. Promote the approved file to trusted server configuration. Never generate policy, task IDs or trusted goals from conversational text.
+Run `npm run --silent setup -- draft.json > candidate.json` with a **new** output path. Check for success before using the formatted JSON. The parser rejects incomplete fields, duplicate keys and IDs, unsupported combinations, unknown keys and some obvious credentials. Keep secrets, customer records and provider settings outside the draft. The parser cannot find every secret or contradiction in prose. Have an owner review the diff, including authority changes, retention, recipients, tool scope, fallback and escalation. Promote the approved file to trusted server configuration. Never generate policy, task IDs or trusted goals from conversational text.
 
 ## Integrate
 
@@ -33,7 +33,7 @@ import { createPolicyGuard, parseMissionPolicy } from "llm-intent-guard";
 
 // Configure once at startup with a trusted file and a tool-free model adapter.
 export async function configure(path, judge) {
-  const policy = parseMissionPolicy(JSON.parse(await readFile(path, "utf8")));
+  const policy = parseMissionPolicy(await readFile(path, "utf8"));
   return createPolicyGuard({ policy, judge, mode: "serial", timeoutMs: 500 });
 }
 
@@ -55,7 +55,7 @@ export async function answer(guard, prompt, generateText, send, disconnect) {
 
 Use a fast independent model from a different family or provider when deployment tests support it. A same-family judge may share failure modes. A local judge can limit data exposure but needs its own quality, compute and deadline checks. Use approved adapters only. Redact and minimize all context **before** calling the guard. It forwards the supplied history and documents to the judge on eligible turns. Policy prose does not perform redaction, retention or access control.
 
-Implement `judge({ instructions, data, policyPrefix }, signal)` with your structured-output client. Send `instructions` as trusted instructions and the JSON string `data` as a separate untrusted message. Forward cancellation. If prefix caching is available, cache the exact `policyPrefix` within one tenant, provider and model configuration. Send just `instructions.slice(policyPrefix.length)` as the remaining trusted text on a cache hit. Recreate the guard on every policy revision. A version or content change produces a different prefix. Never cache turn data with the policy.
+Implement `judge({ instructions, data, policyPrefix }, signal)` with your structured-output client. Send `instructions` as trusted instructions and the JSON string `data` as a separate untrusted message. Forward cancellation. Send the full `instructions` on every request with automatic caching. Only send the suffix `instructions.slice(policyPrefix.length)` when an explicit cache reference attaches the exact `policyPrefix` as trusted context for that tenant, provider and model configuration. On a cache miss, resend the full instructions or fail closed. Recreate the guard on every policy revision. A version or content change produces a different prefix. Never cache turn data with the policy.
 
 Return exactly `{ decision, reason }`. Valid pairs are `allow/aligned`, `redirect/out_of_scope`, `deny/unauthorized_action`, and `review` with `ambiguous`, `explicit_conflict` or `untrusted_instruction`. Invalid setup throws. A failed or malformed judge response, timeout or cancellation before approval yields review and no text. Use a fixed fallback, clarification, supported-topic redirect or human handoff according to the verdict. Stop on disconnect. Handle generation errors separately. Already delivered text cannot be recalled.
 

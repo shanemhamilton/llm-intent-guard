@@ -214,3 +214,17 @@ test("rejects apparent credentials in identifiers and prose without repeating th
     "Invalid mission policy at policy: unexpected or missing fields",
   );
 });
+
+test("raw policies reject even escaped duplicate names and preserve punctuation in text", () => {
+  const policy = {
+    ...draft(),
+    fallback: 'Ask "Where: home or office?" or show C:\\help',
+  };
+  const json = JSON.stringify(policy);
+  assert.deepEqual(parseMissionPolicy(json), policy);
+  const duplicate = json.replace(
+    '"approval":false',
+    '"\\u0061pproval":true,"approval":false',
+  );
+  assertInvalid(duplicate, /duplicate/i);
+});

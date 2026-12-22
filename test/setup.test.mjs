@@ -67,6 +67,13 @@ test("setup reports invalid JSON, fields, and policy conflicts without echoing i
 
   for (const [input, diagnostic] of [
     [null, /could not read/i],
+    [
+      JSON.stringify(action).replace(
+        '"allowSideEffects":true',
+        '"allowSideEffects":false,"allowSideEffects":true',
+      ),
+      /duplicate/i,
+    ],
     [`{${sensitive}`, /valid JSON/],
     [JSON.stringify({ ...action, [sensitive]: sensitive }), /unknown|unexpected|key/i],
     [JSON.stringify({ ...action, profile: sensitive }), /profile/i],
